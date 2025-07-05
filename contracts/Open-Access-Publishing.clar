@@ -17,6 +17,12 @@
 (define-constant MIN_REVIEWS_REQUIRED u3)
 (define-constant ACCEPTANCE_THRESHOLD u7)
 
+
+(define-constant ERR_INVALID_CITATIONS (err u108))
+(define-constant ERR_SELF_CITATION (err u109))
+(define-constant CITATION_REWARD u50)
+(define-constant MAX_CITATIONS u20)
+
 (define-fungible-token dao-token)
 
 (define-non-fungible-token published-paper uint)
@@ -244,4 +250,107 @@
             none)
     none
   )
+)
+
+
+(define-map paper-citations
+  uint
+  (list 20 uint)
+)
+
+(define-map citation-count
+  uint
+  uint
+)
+
+(define-map author-citation-earnings
+  principal
+  uint
+)
+
+
+(define-public (submit-paper-with-citations 
+  (title (string-ascii 256)) 
+  (abstract (string-ascii 1024)) 
+  (ipfs-hash (string-ascii 64))
+  (citations (list 20 uint)))
+  (let
+    (
+      (paper-id (var-get next-paper-id))
+      (current-papers (default-to (list) (map-get? author-papers tx-sender)))
+      (valid-citations (filter validate-citation citations))
+    )
+    (asserts! (< (len current-papers) u50) ERR_PAPER_ALREADY_EXISTS)
+    (asserts! (<= (len citations) MAX_CITATIONS) ERR_INVALID_CITATIONS)
+    (asserts! (is-eq (len valid-citations) (len citations)) ERR_INVALID_CITATIONS)
+    
+    (map-set papers paper-id {
+      author: tx-sender,
+      title: title,
+      abstract: abstract,
+      ipfs-hash: ipfs-hash,
+      status: PAPER_STATUS_SUBMITTED,
+      submission-block: stacks-block-height,
+      review-count: u0,
+      total-score: u0,
+      nft-id: none
+    })
+    
+    (map-set paper-citations paper-id citations)
+    (map-set author-papers tx-sender (unwrap-panic (as-max-len? (append current-papers paper-id) u50)))
+    (var-set next-paper-id (+ paper-id u1))
+    
+    (try! (process-citations citations))
+    (ok paper-id)
+  )
+)
+
+
+(define-private (validate-citation (cited-paper-id uint))
+  (match (map-get? papers cited-paper-id)
+    paper (and 
+      (is-eq (get status paper) PAPER_STATUS_ACCEPTED)
+      (not (is-eq (get author paper) tx-sender)))
+    false
+  )
+)
+
+
+(define-private (process-citations (citations (list 20 uint)))
+  (fold process-single-citation citations (ok true))
+)
+
+(define-private (process-single-citation (cited-paper-id uint) (result (response bool uint)))
+  (match result
+    success (let
+      (
+        (paper (unwrap-panic (map-get? papers cited-paper-id)))
+        (current-count (default-to u0 (map-get? citation-count cited-paper-id)))
+        (author-earnings (default-to u0 (map-get? author-citation-earnings (get author paper))))
+      )
+      (map-set citation-count cited-paper-id (+ current-count u1))
+      (map-set author-citation-earnings (get author paper) (+ author-earnings CITATION_REWARD))
+      (try! (ft-mint? dao-token CITATION_REWARD (get author paper)))
+      (var-set total-token-supply (+ (var-get total-token-supply) CITATION_REWARD))
+      (ok true)
+    )
+    error result
+  )
+)
+
+
+(define-read-only (get-paper-citations (paper-id uint))
+  (map-get? paper-citations paper-id)
+)
+
+(define-read-only (get-citation-count (paper-id uint))
+  (default-to u0 (map-get? citation-count paper-id))
+)
+
+(define-read-only (get-author-citation-earnings (author principal))
+  (default-to u0 (map-get? author-citation-earnings author))
+)
+
+(define-read-only (get-most-cited-papers (limit uint))
+  (ok "Citation ranking requires off-chain indexing")
 )
