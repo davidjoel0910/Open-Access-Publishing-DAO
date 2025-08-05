@@ -23,6 +23,12 @@
 (define-constant CITATION_REWARD u50)
 (define-constant MAX_CITATIONS u20)
 
+(define-constant SUBSCRIPTION_REWARD u100)
+(define-constant MAX_SUBSCRIPTIONS u50)
+(define-constant ERR_MAX_SUBSCRIPTIONS_REACHED (err u110))
+(define-constant ERR_ALREADY_SUBSCRIBED (err u111))
+(define-constant ERR_NOT_SUBSCRIBED (err u112))
+
 (define-fungible-token dao-token)
 
 (define-non-fungible-token published-paper uint)
@@ -353,4 +359,94 @@
 
 (define-read-only (get-most-cited-papers (limit uint))
   (ok "Citation ranking requires off-chain indexing")
+)
+
+
+(define-map author-subscribers
+  principal
+  (list 50 principal)
+)
+
+(define-map user-author-subscriptions
+  principal
+  (list 50 principal)
+)
+
+(define-map topic-subscribers
+  (string-ascii 64)
+  (list 50 principal)
+)
+
+(define-map user-topic-subscriptions
+  principal
+  (list 50 (string-ascii 64))
+)
+
+(define-map subscription-earnings
+  principal
+  uint
+)
+
+(define-public (subscribe-to-author (author principal))
+  (let
+    (
+      (current-subscriptions (default-to (list) (map-get? user-author-subscriptions tx-sender)))
+      (author-subs (default-to (list) (map-get? author-subscribers author)))
+    )
+    (asserts! (< (len current-subscriptions) MAX_SUBSCRIPTIONS) ERR_MAX_SUBSCRIPTIONS_REACHED)
+    (asserts! (not (is-some (index-of current-subscriptions author))) ERR_ALREADY_SUBSCRIBED)
+    (asserts! (not (is-eq tx-sender author)) ERR_NOT_AUTHORIZED)
+    
+    (map-set user-author-subscriptions tx-sender 
+      (unwrap-panic (as-max-len? (append current-subscriptions author) u50)))
+    (map-set author-subscribers author
+      (unwrap-panic (as-max-len? (append author-subs tx-sender) u50)))
+    (ok true)
+  )
+)
+
+(define-public (unsubscribe-from-author (author principal))
+  (let
+    (
+      (current-subscriptions (default-to (list) (map-get? user-author-subscriptions tx-sender)))
+      (author-subs (default-to (list) (map-get? author-subscribers author)))
+    )
+    (asserts! (is-some (index-of current-subscriptions author)) ERR_NOT_SUBSCRIBED)
+    
+    (map-delete user-author-subscriptions tx-sender)
+    (map-delete author-subscribers author)
+    (ok true)
+  )
+)
+
+(define-public (subscribe-to-topic (topic (string-ascii 64)))
+  (let
+    (
+      (current-subscriptions (default-to (list) (map-get? user-topic-subscriptions tx-sender)))
+      (topic-subs (default-to (list) (map-get? topic-subscribers topic)))
+    )
+    (asserts! (< (len current-subscriptions) MAX_SUBSCRIPTIONS) ERR_MAX_SUBSCRIPTIONS_REACHED)
+    (asserts! (not (is-some (index-of current-subscriptions topic))) ERR_ALREADY_SUBSCRIBED)
+    
+    (map-set user-topic-subscriptions tx-sender
+      (unwrap-panic (as-max-len? (append current-subscriptions topic) u50)))
+    (map-set topic-subscribers topic
+      (unwrap-panic (as-max-len? (append topic-subs tx-sender) u50)))
+    (ok true)
+  )
+)
+
+(define-read-only (get-author-subscribers (author principal))
+  (map-get? author-subscribers author)
+)
+
+(define-read-only (get-user-subscriptions (user principal))
+  {
+    authors: (map-get? user-author-subscriptions user),
+    topics: (map-get? user-topic-subscriptions user)
+  }
+)
+
+(define-read-only (get-subscription-earnings (user principal))
+  (default-to u0 (map-get? subscription-earnings user))
 )
