@@ -17,6 +17,10 @@
 (define-constant MIN_REVIEWS_REQUIRED u3)
 (define-constant ACCEPTANCE_THRESHOLD u7)
 
+(define-constant VIEW_REWARD u10)
+(define-constant TRENDING_REWARD u25)
+(define-constant TRENDING_THRESHOLD u50)
+(define-constant VIEW_WINDOW_BLOCKS u144)
 
 (define-constant ERR_INVALID_CITATIONS (err u108))
 (define-constant ERR_SELF_CITATION (err u109))
@@ -450,3 +454,84 @@
 (define-read-only (get-subscription-earnings (user principal))
   (default-to u0 (map-get? subscription-earnings user))
 )
+
+(define-map paper-views 
+  uint 
+  { total-views: uint, recent-views: uint, last-reset-block: uint })
+
+(define-map user-paper-views 
+  { user: principal, paper-id: uint } 
+  uint)
+
+(define-map trending-papers 
+  uint 
+  { score: uint, last-updated: uint })
+
+(define-map reader-rewards 
+  principal 
+  uint)
+
+(define-public (view-paper (paper-id uint))
+  (let 
+    (
+      (paper (unwrap! (map-get? papers paper-id) ERR_PAPER_NOT_FOUND))
+      (user-views (default-to u0 (map-get? user-paper-views { user: tx-sender, paper-id: paper-id })))
+      (paper-view-data (default-to { total-views: u0, recent-views: u0, last-reset-block: stacks-block-height } 
+                                   (map-get? paper-views paper-id)))
+      (blocks-passed (- stacks-block-height (get last-reset-block paper-view-data)))
+      (reset-recent (if (> blocks-passed VIEW_WINDOW_BLOCKS) u0 (get recent-views paper-view-data)))
+    )
+    (asserts! (is-eq (get status paper) PAPER_STATUS_ACCEPTED) ERR_INVALID_STATUS)
+    (asserts! (< user-views u10) ERR_NOT_AUTHORIZED)
+    
+    (map-set paper-views paper-id {
+      total-views: (+ (get total-views paper-view-data) u1),
+      recent-views: (+ reset-recent u1),
+      last-reset-block: (if (> blocks-passed VIEW_WINDOW_BLOCKS) stacks-block-height (get last-reset-block paper-view-data))
+    })
+    
+    (map-set user-paper-views { user: tx-sender, paper-id: paper-id } (+ user-views u1))
+    
+    (let ((new-score (+ reset-recent u1)))
+      (map-set trending-papers paper-id { score: new-score, last-updated: stacks-block-height })
+      
+      (if (is-eq (mod new-score u10) u0)
+        (begin
+          (try! (ft-mint? dao-token VIEW_REWARD tx-sender))
+          (var-set total-token-supply (+ (var-get total-token-supply) VIEW_REWARD))
+          (map-set reader-rewards tx-sender (+ (default-to u0 (map-get? reader-rewards tx-sender)) VIEW_REWARD))
+        )
+        true
+      )
+      
+      (if (and (>= new-score TRENDING_THRESHOLD) (is-eq (mod new-score TRENDING_THRESHOLD) u0))
+        (begin
+          (try! (ft-mint? dao-token TRENDING_REWARD (get author paper)))
+          (var-set total-token-supply (+ (var-get total-token-supply) TRENDING_REWARD))
+        )
+        true
+      )
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-paper-views (paper-id uint))
+  (map-get? paper-views paper-id))
+
+(define-read-only (get-trending-score (paper-id uint))
+  (map-get? trending-papers paper-id))
+
+(define-read-only (get-user-paper-views (user principal) (paper-id uint))
+  (default-to u0 (map-get? user-paper-views { user: user, paper-id: paper-id })))
+
+(define-read-only (get-reader-rewards (user principal))
+  (default-to u0 (map-get? reader-rewards user)))
+
+(define-read-only (get-trending-stats)
+  { 
+    trending-threshold: TRENDING_THRESHOLD,
+    view-reward: VIEW_REWARD,
+    trending-reward: TRENDING_REWARD,
+    view-window-blocks: VIEW_WINDOW_BLOCKS
+  })
