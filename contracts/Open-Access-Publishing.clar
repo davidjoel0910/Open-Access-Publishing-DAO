@@ -33,6 +33,11 @@
 (define-constant ERR_ALREADY_SUBSCRIBED (err u111))
 (define-constant ERR_NOT_SUBSCRIBED (err u112))
 
+(define-constant ERR_NOT_CO_AUTHOR (err u113))
+(define-constant ERR_INVALID_SHARES (err u114))
+(define-constant ERR_ALREADY_APPROVED (err u115))
+(define-constant MAX_CO_AUTHORS u5)
+
 (define-fungible-token dao-token)
 
 (define-non-fungible-token published-paper uint)
@@ -535,3 +540,94 @@
     trending-reward: TRENDING_REWARD,
     view-window-blocks: VIEW_WINDOW_BLOCKS
   })
+
+(define-map paper-co-authors
+  uint
+  (list 5 { author: principal, share-percentage: uint, approved: bool })
+)
+
+(define-map pending-co-author-approvals
+  { paper-id: uint, author: principal }
+  bool
+)
+
+(define-public (submit-collaborative-paper
+  (title (string-ascii 256))
+  (abstract (string-ascii 1024))
+  (ipfs-hash (string-ascii 64))
+  (co-authors (list 5 { author: principal, share-percentage: uint })))
+  (let
+    (
+      (paper-id (var-get next-paper-id))
+      (total-shares (fold + (map get-share co-authors) u0))
+    )
+    (asserts! (<= (len co-authors) MAX_CO_AUTHORS) ERR_INVALID_CITATIONS)
+    (asserts! (is-eq total-shares u100) ERR_INVALID_SHARES)
+    (try! (submit-paper title abstract ipfs-hash))
+    (map-set paper-co-authors (- paper-id u1)
+      (map mark-pending co-authors))
+    (ok (- paper-id u1))
+  )
+)
+
+(define-public (approve-co-authorship (paper-id uint))
+  (let
+    (
+      (co-authors-list (unwrap! (map-get? paper-co-authors paper-id) ERR_PAPER_NOT_FOUND))
+      (approval-key { paper-id: paper-id, author: tx-sender })
+    )
+    (asserts! (is-some (index-of (map get-author co-authors-list) tx-sender)) ERR_NOT_CO_AUTHOR)
+    (asserts! (is-none (map-get? pending-co-author-approvals approval-key)) ERR_ALREADY_APPROVED)
+    (map-set pending-co-author-approvals approval-key true)
+    (map-set paper-co-authors paper-id (map approve-author co-authors-list))
+    (ok true)
+  )
+)
+
+(define-public (distribute-collaboration-rewards (paper-id uint) (total-reward uint))
+  (let
+    (
+      (co-authors-list (unwrap! (map-get? paper-co-authors paper-id) ERR_PAPER_NOT_FOUND))
+      (paper (unwrap! (map-get? papers paper-id) ERR_PAPER_NOT_FOUND))
+    )
+    (asserts! (is-eq (get author paper) tx-sender) ERR_NOT_AUTHORIZED)
+    (fold distribute-to-author co-authors-list total-reward)
+    (ok true)
+  )
+)
+
+(define-private (get-share (co-author { author: principal, share-percentage: uint }))
+  (get share-percentage co-author)
+)
+
+(define-private (get-author (co-author { author: principal, share-percentage: uint, approved: bool }))
+  (get author co-author)
+)
+
+(define-private (mark-pending (co-author { author: principal, share-percentage: uint }))
+  { author: (get author co-author), share-percentage: (get share-percentage co-author), approved: false }
+)
+
+(define-private (approve-author (co-author { author: principal, share-percentage: uint, approved: bool }))
+  (if (is-eq (get author co-author) tx-sender)
+    { author: (get author co-author), share-percentage: (get share-percentage co-author), approved: true }
+    co-author)
+)
+
+(define-private (distribute-to-author 
+  (co-author { author: principal, share-percentage: uint, approved: bool })
+  (total uint))
+  (if (get approved co-author)
+    (let ((reward (/ (* total (get share-percentage co-author)) u100)))
+      (unwrap-panic (ft-transfer? dao-token reward tx-sender (get author co-author)))
+      total)
+    total)
+)
+
+(define-read-only (get-paper-co-authors (paper-id uint))
+  (map-get? paper-co-authors paper-id)
+)
+
+(define-read-only (is-co-author-approved (paper-id uint) (author principal))
+  (default-to false (map-get? pending-co-author-approvals { paper-id: paper-id, author: author }))
+)
