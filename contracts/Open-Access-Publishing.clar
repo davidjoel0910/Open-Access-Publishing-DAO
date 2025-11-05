@@ -38,6 +38,12 @@
 (define-constant ERR_ALREADY_APPROVED (err u115))
 (define-constant MAX_CO_AUTHORS u5)
 
+(define-constant ERR_NOT_PAPER_AUTHOR (err u116))
+(define-constant ERR_PAPER_NOT_ACCEPTED (err u117))
+(define-constant ERR_VERSION_NOT_FOUND (err u118))
+(define-constant AMENDMENT_REWARD u75)
+(define-constant MAX_VERSIONS u10)
+
 (define-fungible-token dao-token)
 
 (define-non-fungible-token published-paper uint)
@@ -630,4 +636,84 @@
 
 (define-read-only (is-co-author-approved (paper-id uint) (author principal))
   (default-to false (map-get? pending-co-author-approvals { paper-id: paper-id, author: author }))
+)
+
+(define-map paper-versions
+  uint
+  { 
+    current-version: uint,
+    total-versions: uint,
+    latest-amendment-block: uint
+  }
+)
+
+(define-map version-details
+  { paper-id: uint, version: uint }
+  {
+    ipfs-hash: (string-ascii 64),
+    change-summary: (string-ascii 256),
+    amendment-block: uint,
+    amendment-type: (string-ascii 32)
+  }
+)
+
+(define-map author-amendments
+  principal
+  { total-amendments: uint, quality-score: uint }
+)
+
+(define-public (publish-amendment 
+  (paper-id uint)
+  (new-ipfs-hash (string-ascii 64))
+  (change-summary (string-ascii 256))
+  (amendment-type (string-ascii 32)))
+  (let
+    (
+      (paper (unwrap! (map-get? papers paper-id) ERR_PAPER_NOT_FOUND))
+      (version-info (default-to { current-version: u1, total-versions: u1, latest-amendment-block: u0 }
+                                (map-get? paper-versions paper-id)))
+      (new-version (+ (get current-version version-info) u1))
+      (author-stats (default-to { total-amendments: u0, quality-score: u100 }
+                                (map-get? author-amendments tx-sender)))
+    )
+    (asserts! (is-eq (get author paper) tx-sender) ERR_NOT_PAPER_AUTHOR)
+    (asserts! (is-eq (get status paper) PAPER_STATUS_ACCEPTED) ERR_PAPER_NOT_ACCEPTED)
+    (asserts! (< (get total-versions version-info) MAX_VERSIONS) ERR_INVALID_STATUS)
+    
+    (map-set version-details { paper-id: paper-id, version: new-version } {
+      ipfs-hash: new-ipfs-hash,
+      change-summary: change-summary,
+      amendment-block: stacks-block-height,
+      amendment-type: amendment-type
+    })
+    
+    (map-set paper-versions paper-id {
+      current-version: new-version,
+      total-versions: (+ (get total-versions version-info) u1),
+      latest-amendment-block: stacks-block-height
+    })
+    
+    (map-set author-amendments tx-sender {
+      total-amendments: (+ (get total-amendments author-stats) u1),
+      quality-score: (if (< (get quality-score author-stats) u500)
+                       (+ (get quality-score author-stats) u25)
+                       u500)
+    })
+    
+    (try! (ft-mint? dao-token AMENDMENT_REWARD tx-sender))
+    (var-set total-token-supply (+ (var-get total-token-supply) AMENDMENT_REWARD))
+    (ok new-version)
+  )
+)
+
+(define-read-only (get-paper-version-info (paper-id uint))
+  (map-get? paper-versions paper-id)
+)
+
+(define-read-only (get-version-details (paper-id uint) (version uint))
+  (map-get? version-details { paper-id: paper-id, version: version })
+)
+
+(define-read-only (get-author-amendment-stats (author principal))
+  (map-get? author-amendments author)
 )
